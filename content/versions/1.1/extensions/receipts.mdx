@@ -1,0 +1,96 @@
+# Receipts extension
+
+## 1. Introduction {#intro}
+
+When a Personal Agent performs a state-changing operation, the record of that action lives in the
+Company's systems. The User — or their Personal Agent after the session ends — has no way to verify
+the Company's account of what happened without trusting the Company's own interface.
+
+With this extension, the Company returns a signed receipt for each state-changing operation. The
+receipt is a JWS whose payload covers the operation's essential facts. The Personal Agent stores
+receipts, and any third party holding a receipt can verify it against key material the Company
+already publishes.
+
+This page defines version 1 of the `receipts` extension. It uses the terms in the
+[specification](/docs/spec).
+
+## 2. Advertising support {#support}
+
+A Company that issues receipts lists the extension in `extensions` in its `poppy.json` ([spec
+3.3](/docs/spec#extensions)), together with the endpoint from which its receipt-verification keys
+are fetched:
+
+```json label="Excerpt from poppy.json"
+"extensions": {
+  "receipts": [{ "version": "1", "jwks_uri": "https://example.com/.well-known/poppy-receipts.jwks" }]
+}
+```
+
+A Personal Agent that wants receipts declares it in `Poppy-Extensions` ([spec
+3.4](/docs/spec#versions)):
+
+```http label="Request header: Personal Agent → Company"
+Poppy-Extensions: "receipts";v="1"
+```
+
+A Company that does not advertise `receipts` never returns one, and a Personal Agent that does not
+declare it receives responses exactly as the base specification defines.
+
+## 3. Receipt format {#format}
+
+A receipt is a compact JWS (RFC 7515, detached or compact per the Company's choice) whose protected
+header has `alg` (EdDSA or ES256) and `kid` resolving against the `jwks_uri` declared in
+`poppy.json`. The payload is this JSON object:
+
+```json label="Receipt payload"
+{
+  "op_id": "string, the Company's operation identifier",
+  "request_digest": "string, SHA-256 over the canonical request the agent sent",
+  "scope": "string, the granted scope under which the operation ran",
+  "subject": "string, the Session's User subject as in the spec's identity model",
+  "dpop_kid": "string, the thumbprint of the DPoP key the Personal Agent used",
+  "iat": "number, Unix time of the operation"
+}
+```
+
+Requirements:
+
+- `op_id` MUST be unique per Company. A Company that re-uses one is out of conformance.
+- `request_digest` MUST be computed over the request exactly as received, so the receipt binds to
+  what the agent actually sent.
+- `dpop_kid` MUST match the DPoP key the Personal Agent used in the session ([spec
+  4.3](/docs/spec#dpop)), tying the receipt to the agent's own credentials.
+- The signature MUST verify against a key published at the `jwks_uri`. Keys rotate freely; a
+  Company SHOULD keep superseded keys published long enough for older receipts to stay verifiable.
+
+## 4. Delivery {#delivery}
+
+For each state-changing operation performed by a Personal Agent that declared the extension, the
+Company returns the receipt in the `Poppy-Receipt` response header, containing the compact JWS:
+
+```http label="Response header: Company → Personal Agent"
+Poppy-Receipt: eyJhbGciOiJFZERTQSIsImtpZCI6IjIwMjYtMTEifQ...
+```
+
+Receipts are returned only for operations; read-only requests get none.
+
+## 5. Verification {#verification}
+
+Verification needs no login and no Company-side call:
+
+1. Resolve the Company's `poppy.json`, read the `receipts` extension's `jwks_uri`.
+2. Fetch the JWKS, pick the key by the receipt's `kid`.
+3. Verify the JWS signature and the payload's integrity (recompute `request_digest` if the original
+   request is available).
+4. Compare `iat`, `scope`, and `subject` against the User's own records.
+
+A receipt that fails signature verification, references an unknown `kid`, or re-uses an `op_id`
+across different payloads MUST be treated as unverified.
+
+## 6. Relation to DPoP {#dpop}
+
+DPoP ([spec 4.3](/docs/spec#dpop)) proves, per request, that the Personal Agent holds its session
+key — the agent authenticates itself to the Company. Receipts run the other way: the Company
+signs its record of the action, so the agent's side can later prove to anyone what the Company
+acknowledges. The `dpop_kid` field binds the two: a receipt only verifies as covering an action
+performed by the key holder it names.
