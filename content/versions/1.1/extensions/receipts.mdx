@@ -131,6 +131,14 @@ Before the `type` and `facts` vectors are frozen, the amount representation is p
    deviates from the pinned spelling.
 5. The minor-unit table (which currencies have zero, two, or three decimals) is part of this
    specification, so that USD, JPY, and KWD stay checkable without each implementer guessing.
+   The table pins the common cases; for a currency not listed, issuers MUST follow ISO 4217
+   exponents and MUST state the exponent in the receipt's `currency` provenance:
+
+| Currency | Minor units | `4` renders as |
+|---|---|---|
+| USD, EUR, GBP, CNY | 2 | `4.00` |
+| JPY, KRW | 0 | `4` |
+| KWD, BHD, TND | 3 | `4.000` |
 
 ### 7.3 Chain fields {#chain}
 
@@ -174,7 +182,23 @@ Keeping the two names apart is what prevents an inclusion proof from being read 
 root-signature check: passing one says the receipt is in the tree; passing the other says the tree
 root is the one the Company signed. A verifier SHOULD check both.
 
-### 8.3 Worked example {#worked-example}
+### 8.3 The two post-quantum layers {#pq-layers}
+
+The log uses two independent post-quantum signatures at two different layers, and they are not
+interchangeable:
+
+- The **issuer layer**: the Company signs each receipt's `receipt_hash` (the per-receipt
+  commitment) with its ML-DSA-65 key. This is the layer §7 identity is computed over.
+- The **log layer**: the transparency log's root signs the tree's `root_hash` with its
+  SLH-DSA-SHA2-128s key.
+
+A root signature does not replace the issuer signatures beneath it - inclusion in the tree says
+nothing about who issued a receipt, and an issuer signature says nothing about which receipts the
+log currently contains. Implementers MUST NOT conflate the two keys or the two layers: a
+verifier checks the issuer signature against the receipt's `receipt_hash`, and the log root
+signatures against `root_hash`, separately.
+
+### 8.4 Worked example {#worked-example}
 
 One live receipt (published with test vectors and independently re-computed from the pinned key
 material by two separate stacks during the #134 discussion) fixes the magnitudes: the canonical
