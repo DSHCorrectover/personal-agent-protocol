@@ -94,3 +94,90 @@ key — the agent authenticates itself to the Company. Receipts run the other wa
 signs its record of the action, so the agent's side can later prove to anyone what the Company
 acknowledges. The `dpop_kid` field binds the two: a receipt only verifies as covering an action
 performed by the key holder it names.
+
+## 7. Receipt identity and verifiable chains {#identity}
+
+The discussions on this extension (#134) converged on receipts whose identifier is derived from
+their content, so that links between receipts are self-verifying. This section pins the rules that
+implementations already agree on.
+
+### 7.1 Receipt identity {#receipt-identity}
+
+A receipt's public identifier is the SHA-256 of its canonical payload, prefixed by the Company's
+scheme marker (e.g. `FJ2-`):
+
+```text
+receipt_id = <scheme marker> + hex(SHA-256(canonical payload))
+```
+
+- The canonical form is JSON with sorted object keys, no insignificant whitespace, and non-ASCII
+  characters preserved (UTF-8, no escaping beyond RFC 8785's requirements for control characters).
+- A reader MUST recompute the hash from the payload it received and treat a mismatch as an
+  unverified receipt.
+- A secondary identifier MAY exist inside the payload, but links between receipts MUST use the
+  recomputed identifier.
+
+### 7.2 Amount canonicalization {#amount}
+
+Before the `type` and `facts` vectors are frozen, the amount representation is pinned:
+
+1. `amount` is a string, always accompanied by an ISO 4217 `currency` code.
+2. The string carries exactly the decimals that the currency defines (USD `"4.00"`, JPY `"4"`,
+   KWD `"4.000"`) - no exponent notation, no plus sign, no separators, and no extra leading zeros.
+3. A running total uses the same spelling as the individual amounts it sums.
+4. Issuers MUST use this pinned spelling, because equivalent money spelled differently serializes
+   to different bytes and therefore to two receipt identifiers. Equivalence-aware comparison MAY
+   treat different spellings as the same money, but a checker SHOULD flag a receipt whose amount
+   deviates from the pinned spelling.
+5. The minor-unit table (which currencies have zero, two, or three decimals) is part of this
+   specification, so that USD, JPY, and KWD stay checkable without each implementer guessing.
+
+### 7.3 Chain fields {#chain}
+
+Receipts that reference earlier ones use two explicit link fields:
+
+- `follows: <receipt_id>` - "this happened after that; the earlier receipt is still true" (a
+  refund, a cancellation, a transfer clearing). The common case.
+- `supersedes: <receipt_id>` - "this corrects and replaces that" (the Company changed the order
+  total). The rare case.
+
+A reader displaying an order SHOULD read both kinds of links: `supersedes` replaces a receipt,
+`follows` adds to it.
+
+## 8. Transparency trees {#transparency}
+
+A Company MAY publish its receipts inside a verifiable transparency log instead of (or in addition
+to) returning a receipt inline. One live implementation issues: per-receipt hashes as Merkle
+leaves, a daily tree, and a root signed with both a classical (Ed25519) and a post-quantum
+(SLH-DSA-SHA2-128s) key, with inclusion proofs per RFC 9162. The formulas below are pinned so that
+independent verifiers compute identical values.
+
+### 8.1 Formulas {#formulas}
+
+```text
+receipt_hash = SHA-256(canonical body)          # sorted keys, no spaces, UTF-8, no salt
+leaf         = SHA-256(0x00 || receipt_hash || salt)
+root         = Merkle fold per RFC 9162, section 2.1.3.2, from leaf_index over audit_path
+```
+
+The fold lands on `merkle_root`, a field inside the signed root body.
+
+### 8.2 The root_hash / merkle_root distinction {#root-hash}
+
+The root body carries `merkle_root` (the tree root). The value `root_hash` is the SHA-256 of the
+canonical root body itself - the bytes both root signatures cover. The two are one level apart:
+
+- An inclusion proof (`leaf` → fold over `audit_path`) reaches `merkle_root` **inside** the body.
+- Signature verification runs over the whole canonical body and is keyed to `root_hash`.
+
+Keeping the two names apart is what prevents an inclusion proof from being read as a
+root-signature check: passing one says the receipt is in the tree; passing the other says the tree
+root is the one the Company signed. A verifier SHOULD check both.
+
+### 8.3 Worked example {#worked-example}
+
+One live receipt (published with test vectors and independently re-computed from the pinned key
+material by two separate stacks during the #134 discussion) fixes the magnitudes: the canonical
+body is 543 bytes with `receipt_hash` starting `4f5c7b27`, the leaf starts `db66124a`, the fold
+from `leaf_index` 35 of 39 over a 4-element audit path lands on `merkle_root` starting `b3d2a535`,
+and `root_hash` starts `81fdf546`.
